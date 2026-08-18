@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+<meta charset="UTF-8">
+<title>Reserve Road — Remote</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<style>
+  :root{
+    --bg:#0b1220; --ink:#f4f6fb; --ink-dim:#a9b4c9;
+    --red:#e2564f; --green:#5fb98c;
+  }
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;}
+  html,body{height:100%;background:var(--bg);color:var(--ink);font-family:-apple-system,"Segoe UI",sans-serif;overflow:hidden;}
+  #app{
+    height:100vh; width:100vw;
+    display:flex; flex-direction:column;
+  }
+  .status{
+    display:flex; align-items:center; gap:.5rem;
+    padding:1rem 1.2rem;
+    font-size:.85rem; color:var(--ink-dim);
+  }
+  .dot{width:.5rem;height:.5rem;border-radius:50%;background:#555;}
+  .dot.on{background:var(--green);}
+  .counter{
+    text-align:center;
+    font-size:1.1rem;
+    color:var(--ink-dim);
+    padding-bottom:.5rem;
+  }
+  .timer{
+    text-align:center;
+    font-size:2.4rem;
+    font-weight:700;
+    font-variant-numeric:tabular-nums;
+    padding-bottom:.5rem;
+  }
+  .timer.warn{color:var(--amber,#e2b04f);}
+  .timer.over{color:var(--red);}
+  .timerRow{
+    display:flex;
+    justify-content:center;
+    gap:.6rem;
+    padding-bottom:.6rem;
+  }
+  .tbtn{
+    border:none;
+    border-radius:12px;
+    background:#141f36;
+    color:var(--ink-dim);
+    font-size:.85rem;
+    font-family:inherit;
+    padding:.5rem 1rem;
+  }
+  .tbtn:active{background:#1c2a48;}
+  .notes{
+    margin:0 1rem .9rem;
+    padding:1rem 1.1rem;
+    background:#141f36;
+    border-radius:16px;
+    font-size:1.05rem;
+    line-height:1.45;
+    min-height:5.5rem;
+    overflow-y:auto;
+  }
+  .notes .head{
+    font-size:.75rem;
+    letter-spacing:.08em;
+    text-transform:uppercase;
+    color:var(--ink-dim);
+    margin-bottom:.4rem;
+  }
+  .pad{
+    display:flex;
+    gap:.75rem;
+    padding:0 1rem 1.2rem;
+    height:6.5rem;
+  }
+  button{
+    flex:1;
+    border:none;
+    border-radius:18px;
+    background:#141f36;
+    color:var(--ink);
+    font-size:1.5rem;
+    font-weight:600;
+    font-family:inherit;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    -webkit-user-select:none;
+    user-select:none;
+  }
+  button:active{background:#1c2a48;}
+  #next{background:var(--red);}
+  #next:active{background:#c8453f;}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="status"><div class="dot" id="dot"></div><span id="status">connecting…</span></div>
+  <div class="counter" id="counter">1 / 8</div>
+  <div class="timer" id="timer">0:00</div>
+  <div class="timerRow">
+    <button class="tbtn" id="timerToggle">Start</button>
+    <button class="tbtn" id="timerReset">Reset</button>
+  </div>
+  <div class="notes"><div class="head">Pace notes</div><div id="noteText"></div></div>
+  <div class="pad">
+    <button id="prev">◀ Back</button>
+    <button id="next">Next ▶</button>
+  </div>
+</div>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<script>
+  const NOTES = [
+    "~15s. Introduce yourself: 18 years in Melbourne, 6 in Boroondara, parent at Camberwell PS. Establishes standing. Then: this is a permanent decision about a road through a working school. Don't rush.",
+    "~15s. Point at the split. \"Every crossing is a kid judging traffic, several times a day.\" Pause after.",
+    "~25s. Near miss, then fence strike, then 18 months zero incidents. Let the zero sit for a second.",
+    "~20s. Say the number slowly: \"nine children a year.\" This isn't a supervision issue, it's developmental.",
+    "~25s. The asymmetry is the strongest logical point. Stay closed = reversible. Reopen = not. Slow down here.",
+    "~25s. Dec 2024, then Sept 2025. \"This isn't a new risk, it's the same judgement a third time.\"",
+    "~25s. Access retained, parking adequate, it was a rat run. Don't dwell on parking numbers, keep pace up.",
+    "~20s. Land the ask plainly. \"Not a leap. A continuation.\" Thank the Councillors, sit down."
+  ];
+  const TOPIC = 'reserveroad-boroondara-2026/slide';
+  const client = mqtt.connect('wss://broker.hivemq.com:8884/mqtt');
+  const dot = document.getElementById('dot');
+  const status = document.getElementById('status');
+  const counter = document.getElementById('counter');
+
+  client.on('connect', () => {
+    dot.classList.add('on');
+    status.textContent = 'connected';
+    client.subscribe(TOPIC);
+  });
+  client.on('close', () => {
+    dot.classList.remove('on');
+    status.textContent = 'reconnecting…';
+  });
+  client.on('message', (topic, msg) => {
+    try {
+      const data = JSON.parse(msg.toString());
+      if (data.from === 'deck' && typeof data.index === 'number') {
+        counter.textContent = (data.index+1) + ' / ' + data.total;
+        document.getElementById('noteText').textContent = NOTES[data.index] || '—';
+      }
+    } catch(e) {}
+  });
+
+  function send(action){
+    if (client.connected) client.publish(TOPIC, JSON.stringify({from:'remote', action}));
+  }
+  document.getElementById('next').addEventListener('click', () => { send('next'); startTimer(); });
+  document.getElementById('prev').addEventListener('click', () => send('prev'));
+
+  // Timer: counts up, target 3:00, amber past 2:30, red past 3:00.
+  const timerEl = document.getElementById('timer');
+  const toggleBtn = document.getElementById('timerToggle');
+  let seconds = 0, running = false, tickHandle = null;
+
+  function renderTimer(){
+    const m = Math.floor(seconds/60), s = seconds%60;
+    timerEl.textContent = m + ':' + String(s).padStart(2,'0');
+    timerEl.classList.toggle('warn', seconds >= 150 && seconds < 180);
+    timerEl.classList.toggle('over', seconds >= 180);
+  }
+  function startTimer(){
+    if (running) return;
+    running = true;
+    toggleBtn.textContent = 'Pause';
+    tickHandle = setInterval(() => { seconds++; renderTimer(); }, 1000);
+  }
+  function pauseTimer(){
+    running = false;
+    toggleBtn.textContent = 'Start';
+    clearInterval(tickHandle);
+  }
+  toggleBtn.addEventListener('click', () => running ? pauseTimer() : startTimer());
+  document.getElementById('timerReset').addEventListener('click', () => {
+    pauseTimer(); seconds = 0; renderTimer();
+  });
+
+  document.getElementById('noteText').textContent = NOTES[0];
+</script>
+</body>
+</html>
